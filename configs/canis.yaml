@@ -1,0 +1,43 @@
+# Settings of the results reported in the paper.
+
+seed: 1
+
+render:
+  image_size: 518
+  surface_points: 50000        # points sampled on a mesh input
+  texture_size: 1024           # larger textures are downsampled
+  point_radius: 0.01           # splat radius for point clouds (NDC)
+
+generation:
+  steps: 12
+  cfg_strength: 3.0
+  cfg_interval: [0.5, 1.0]
+  rescale_t: 3.0
+  attention_chunk: 512         # voxels per chunk when recording attention (memory only)
+
+shape_guidance:                # second pass
+  alpha: 0.18                  # initial guidance weight, decays linearly
+  cfg_strength: 6.0
+  max_angle: 30.0              # keep the first-pass pose if the refined one is farther away (degrees)
+
+anchors:
+  num_anchors: 8
+  image_region_size: 3         # tokens per side
+  min_region_tokens: 2
+  proxy_region_size: 2         # voxels per side
+  min_region_voxels: 2
+  max_proxy_regions: 512
+  azimuth_step: 30.0           # views searched by the projection filter
+  elevations: [-20.0, 0.0, 20.0]
+  max_faces: 3000
+
+registration:
+  voxel_size: 0.05
+  gate_radius: 0.2             # fraction of the proxy bounding-box diagonal
+  inlier_threshold: 0.1
+  anchor_weight: 0.1
+  anchor_tolerance: 0.2        # fraction of the proxy bounding-box diagonal
+  refine_iterations: 20
+
+front_correction:              # optional
+  threshold: 0.5

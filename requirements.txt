@@ -1,0 +1,14 @@
+# Versions used for the paper (Python 3.10, PyTorch 2.4.0, CUDA 11.8).
+# Install PyTorch, PyTorch3D, MinkowskiEngine and Kaolin first, see README.md.
+--extra-index-url https://download.pytorch.org/whl/cu118
+xformers==0.0.27.post2+cu118
+spconv-cu118==2.3.8
+easydict==1.13
+igraph==1.0.0
+numpy==2.2.6
+open3d==0.19.0
+pillow==12.2.0
+pyyaml==6.0.3
+safetensors==0.7.0
+scipy==1.15.3
+trimesh==4.12.2
