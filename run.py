@@ -32,15 +32,16 @@ def main():
     parser.add_argument("--output_dir", type=Path, default="outputs")
     parser.add_argument("--config", default="configs/canis.yaml")
     parser.add_argument("--checkpoint_dir", default="checkpoints")
-    parser.add_argument("--num_views", type=int, default=1, help="3 for the best-of-3 setting")
+    parser.add_argument("--num_views", type=int, default=1, help="3 for the top-3 setting")
     parser.add_argument("--front_correction", action="store_true")
+    parser.add_argument("--shape_guidance", action="store_true", help="enable optional shape-guided refinement")
     args = parser.parse_args()
 
     with open(args.config) as f:
         config = yaml.safe_load(f)
     shape = load_shape(args.input, config["render"], seed=config["seed"])
     pipeline = CanisPipeline(config, args.checkpoint_dir, args.front_correction)
-    result = pipeline(shape, args.num_views)
+    result = pipeline(shape, args.num_views, shape_guidance=args.shape_guidance)
     if result is None:
         raise SystemExit("Canonicalization failed; try --num_views 3.")
 

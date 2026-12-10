@@ -37,26 +37,34 @@ class Result:
 
 
 class CanisPipeline:
-    def __init__(self, config, checkpoint_dir="checkpoints", front_correction=False, device="cuda"):
+    def __init__(self, config, checkpoint_dir="checkpoints", front_correction=False, device="cuda",
+                 load_selector=True):
         checkpoint_dir = Path(checkpoint_dir)
         self.config, self.device = config, device
         self.generator = ProxyGenerator(checkpoint_dir, config["generation"], device)
-        self.selector = ViewSelector(
-            checkpoint_dir / "view_selector.safetensors", heads=("up", "informativeness")).to(device)
+        self.selector = None
+        if load_selector:
+            self.selector = ViewSelector(
+                checkpoint_dir / "view_selector.safetensors", heads=("up", "informativeness")).to(device)
         self.front_model = None
         if front_correction:
-            self.front_model = ViewSelector(checkpoint_dir / "front_head.safetensors", heads=("front",)).to(device)
+            self.front_model = ViewSelector(
+                checkpoint_dir / "view_selector_front.safetensors", heads=("front",)).to(device)
         self.fcgf = FCGF()
         self.fcgf.load_state_dict(load_file(checkpoint_dir / "fcgf.safetensors"))
         self.fcgf.to(device).eval()
 
-    def __call__(self, shape, num_views=1, style=None):
+    def __call__(self, shape, num_views=1, style=None, shape_guidance=False):
         """Canonicalize a `Shape`. Returns a `Result`, or None if the registration fails for every view.
 
-        num_views: number of conditioning views; the result with the highest registration score is kept.
+        num_views: number of independently evaluated candidate views (1 for top-1, 3 for top-3); the highest-scoring
+            pose is kept.
         style: how point clouds are rendered for generation, "color" or "shaded". Colors are used by default
             if the input has them. The view selector always sees gray points.
+        shape_guidance: if True, run the optional shape-guided second pass (Supp. Sec. S1.6).
         """
+        if self.selector is None:
+            raise RuntimeError("View selector was not loaded (load_selector=False).")
         if style is None:
             style = "shaded" if shape.colors is None else "color"
         renderer = Renderer(shape, self.config["render"], self.device)
@@ -78,12 +86,13 @@ class CanisPipeline:
             return None
         rotation = pose[:3, :3]
 
-        # Second pass: shape-guided generation, starting from the first-pass pose
-        refined, _ = self._estimate_pose(shape.points, view, initial_pose=pose)
-        if refined is not None:
-            refined = refined[:3, :3]
-            if rotation_angle(refined, rotation) <= self.config["shape_guidance"]["max_angle"]:
-                rotation = refined
+        # Optional second pass: shape-guided refinement starting from the first-pass pose
+        if shape_guidance:
+            refined, _ = self._estimate_pose(shape.points, view, initial_pose=pose)
+            if refined is not None:
+                refined = refined[:3, :3]
+                if rotation_angle(refined, rotation) <= self.config["shape_guidance"]["max_angle"]:
+                    rotation = refined
 
         if self.front_model is not None:
             logits = torch.from_numpy(self.front_model(images, world_to_view)["front"])
@@ -124,7 +133,7 @@ class CanisPipeline:
             if "int32 range" not in str(error):
                 raise
             return None, -np.inf
-        if proxy is None or len(proxy.vertices) == 0:
+        if proxy is None or len(proxy.voxels) == 0:
             return None, -np.inf
 
         source_ids, target_ids = find_anchors(proxy, view.mask, view.point_ids, self.config["anchors"], seed)

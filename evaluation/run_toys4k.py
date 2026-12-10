@@ -31,6 +31,7 @@ def main():
     parser.add_argument("--checkpoint_dir", default="checkpoints")
     parser.add_argument("--num_views", type=int, default=1)
     parser.add_argument("--front_correction", action="store_true")
+    parser.add_argument("--shape_guidance", action="store_true", help="enable optional shape-guided refinement")
     parser.add_argument("--subset", action="store_true", help="only the ablation subset")
     parser.add_argument("--shard", type=int, default=0)
     parser.add_argument("--num_shards", type=int, default=1)
@@ -58,7 +59,7 @@ def main():
             style = None
             if modality == "pointcloud":
                 shape, style = replace(shape, mesh=None), point_style(f"t4k_{name}/pointcloud/rot_{int(index):02d}")
-            result = pipeline(shape, args.num_views, style)
+            result = pipeline(shape, args.num_views, style, shape_guidance=args.shape_guidance)
             prediction = None if result is None else result.rotation.tolist()
             f.write(json.dumps({"scene": scene, "rotation": prediction}) + "\n")
             f.flush()

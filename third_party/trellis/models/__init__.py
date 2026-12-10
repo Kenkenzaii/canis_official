@@ -5,10 +5,9 @@ from safetensors.torch import load_file
 from .sparse_structure_flow import SparseStructureFlowModel
 from .sparse_structure_vae import SparseStructureDecoder, SparseStructureEncoder
 from .structured_latent_flow import SLatFlowModel
-from .structured_latent_vae import SLatMeshDecoder
 
 MODELS = {model.__name__: model for model in (
-    SparseStructureEncoder, SparseStructureDecoder, SparseStructureFlowModel, SLatFlowModel, SLatMeshDecoder)}
+    SparseStructureEncoder, SparseStructureDecoder, SparseStructureFlowModel, SLatFlowModel)}
 
 
 def from_pretrained(path):

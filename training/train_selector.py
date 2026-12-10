@@ -1,14 +1,17 @@
-"""Train the view selector in two stages (Supp. Sec. S1.2).
+"""Train the view selector (Supp. Sec. S1.2) and the optional front-correction model (Supp. Sec. S1.6).
 
 Stage "up" trains the up-direction head on renderings with known up axes. Stage "joint" starts from it and trains
-both heads on inputs with outcome labels, with the loss L_up + L_bce + L_rank + 0.5 L_aux. Both stages rotate
-all 12 renderings of an input by the same random multiple of 90 degrees, with matching labels and cameras.
-The best epoch on the validation objects is exported as view_selector.safetensors for CANIS.
+both heads on inputs with outcome labels, with the loss L_up + L_bce + L_rank + 0.5 L_aux. Stage "front" trains the
+separate 72-bin front-direction model on renderings with known front azimuths. All stages rotate all 12 renderings
+of an input by the same random multiple of 90 degrees, with matching labels and cameras. The best epoch on the
+validation objects is exported as view_selector.safetensors ("up"/"joint") or view_selector_front.safetensors ("front").
 
   torchrun --nproc_per_node 7 -m training.train_selector --index data/selector_index.jsonl --out runs/up \
       --stage up --batch 16 --epochs 3 --lr 3e-4 --warmup 1000
   torchrun --nproc_per_node 7 -m training.train_selector --index data/selector_labels_index.jsonl --out runs/joint \
       --stage joint --init runs/up/best.pt --batch 8 --epochs 3 --lr 1e-4 --warmup 300
+  torchrun --nproc_per_node 7 -m training.train_selector --index data/selector_index.jsonl --out runs/front \
+      --stage front --init runs/up/best.pt --batch 16 --epochs 3 --lr 3e-4 --warmup 1000
 """
 import argparse
 import json
@@ -47,9 +50,24 @@ def up_target(angles, shift):
     return target / max(target.sum(), 1e-9)
 
 
+def front_target(angles):
+    """Soft target over the front azimuth about the up axis (invariant to in-plane image rotation)."""
+    centers = np.arange(NUM_BINS) * BIN_SIZE
+    target = np.zeros(NUM_BINS)
+    for angle in angles:
+        diff = (centers - angle % 360 + 180) % 360 - 180
+        target += np.exp(-0.5 * (diff / UP_SIGMA) ** 2)
+    return target / max(target.sum(), 1e-9)
+
+
 class SelectorDataset(torch.utils.data.Dataset):
-    def __init__(self, index, split, labelled_only=False, augment=False, seed=0):
-        self.rows = [r for r in read_jsonl(index) if r["split"] == split and (r["labels"] or not labelled_only)]
+    def __init__(self, index, split, labelled_only=False, front_only=False, augment=False, seed=0):
+        rows = [r for r in read_jsonl(index) if r["split"] == split and (r["labels"] or not labelled_only)]
+        if front_only:
+            rows = [r for r in rows if any(f["angles"] and f["weight"] > 0 for f in r.get("front", ()))]
+            if not rows:
+                raise ValueError(f"No {split} rows with front labels in {index}; re-run make_selector_data.")
+        self.rows = rows
         self.augment, self.rng = augment, random.Random(seed)
 
     def __len__(self):
@@ -65,6 +83,14 @@ class SelectorDataset(torch.utils.data.Dataset):
         up = np.stack([up_target(u["angles"], shift) if u["angles"] else np.full(NUM_BINS, 1 / NUM_BINS)
                        for u in row["up"]])
         weight = np.array([np.clip((u["length"] - 0.3) / 0.4, 0, 1) if u["angles"] else 0.0 for u in row["up"]])
+        front_entries = row.get("front")
+        if front_entries:
+            front = np.stack([front_target(f["angles"]) if f["angles"] else np.full(NUM_BINS, 1 / NUM_BINS)
+                              for f in front_entries])
+            front_weight = np.array([f["weight"] if f["angles"] else 0.0 for f in front_entries])
+        else:
+            front = np.full((NUM_DIRECTIONS, NUM_BINS), 1 / NUM_BINS)
+            front_weight = np.zeros(NUM_DIRECTIONS)
 
         # informativeness[v, j] is view v rotated counter-clockwise by 30j degrees, i.e. roll -j.
         mask = np.zeros((NUM_DIRECTIONS, NUM_ROLLS), bool)
@@ -78,8 +104,9 @@ class SelectorDataset(torch.utils.data.Dataset):
             world_to_view = np.einsum("ij,djk->dik", roll_matrix(-shift // ROLL_STEP), world_to_view)
         as_float = lambda x: torch.tensor(x, dtype=torch.float32)
         return dict(images=torch.stack(images), world_to_view=as_float(world_to_view), up_target=as_float(up),
-                    up_weight=as_float(weight), q_mask=torch.from_numpy(mask), q_success=as_float(success),
-                    q_error=as_float(error), q_up_ok=as_float(up_ok), index=i)
+                    up_weight=as_float(weight), front_target=as_float(front), front_weight=as_float(front_weight),
+                    q_mask=torch.from_numpy(mask), q_success=as_float(success), q_error=as_float(error),
+                    q_up_ok=as_float(up_ok), index=i)
 
 
 class DropoutCrossViewLayer(CrossViewLayer):
@@ -121,6 +148,7 @@ class TrainableSelector(nn.Module):
         self.norm = nn.LayerNorm(dim)
         self.heads = nn.ModuleDict({"up": nn.Linear(dim, HEADS["up"]),
                                     "informativeness": nn.Linear(dim, HEADS["informativeness"]),
+                                    "front": nn.Linear(dim, HEADS["front"]),
                                     "aux": nn.Linear(dim, NUM_ROLLS)})
         self.register_buffer("mean", torch.tensor(IMAGENET_MEAN).view(1, 3, 1, 1), persistent=False)
         self.register_buffer("std", torch.tensor(IMAGENET_STD).view(1, 3, 1, 1), persistent=False)
@@ -152,6 +180,11 @@ class TrainableSelector(nn.Module):
 
 
 def losses(out, batch, stage):
+    if stage == "front":
+        weight = batch["front_weight"]
+        l_front = -(batch["front_target"] * out["front"].float().log_softmax(-1)).sum(-1)
+        loss = (l_front * weight).sum() / weight.sum().clamp(min=1)
+        return dict(front=loss, total=loss)
     weight = batch["up_weight"]
     l_up = -(batch["up_target"] * out["up"].float().log_softmax(-1)).sum(-1)
     result = dict(up=(l_up * weight).sum() / weight.sum().clamp(min=1))
@@ -177,42 +210,51 @@ def losses(out, batch, stage):
 
 
 @torch.no_grad()
-def evaluate(model, loader, device, rows):
-    """Up accuracy within 15 degrees, and success of the picked candidate (unlabelled picks count as failures)."""
+def evaluate(model, loader, device, rows, stage):
+    """Up or front accuracy within 15 degrees, and success of the picked candidate (unlabelled picks count as failures)."""
     model.eval()
     hits, total, picks = 0.0, 0.0, {}
     for batch in loader:
         batch = {k: v.to(device) if torch.is_tensor(v) else v for k, v in batch.items()}
         with torch.autocast("cuda", dtype=torch.bfloat16):
             out = model(batch["images"], batch["world_to_view"])
-        predicted = out["up"].float().argmax(-1)
-        target = batch["up_target"]
+        if stage == "front":
+            predicted = out["front"].float().argmax(-1)
+            target, weight, min_weight = batch["front_target"], batch["front_weight"], 0.3
+        else:
+            predicted = out["up"].float().argmax(-1)
+            target, weight, min_weight = batch["up_target"], batch["up_weight"], 0.99
         for b in range(len(predicted)):
             for v in range(NUM_DIRECTIONS):
                 near = target[b, v].roll(-int(predicted[b, v]), 0)[[0, 1, 2, 3, -3, -2, -1]].sum()
-                if batch["up_weight"][b, v] > 0.99:
+                if weight[b, v] > min_weight:
                     hits, total = hits + float(near > 0.05), total + 1
-            row = rows[int(batch["index"][b])]
-            if row["labels"]:
-                d, j = divmod(int(out["informativeness"][b].float().argmax()), NUM_ROLLS)
-                label = row["labels"].get(f"d{d:02d}_r{-j % NUM_ROLLS:02d}")
-                picks.setdefault(row["object_id"], []).append(label["success"] if label else 0.0)
+            if stage != "front":
+                row = rows[int(batch["index"][b])]
+                if row["labels"]:
+                    d, j = divmod(int(out["informativeness"][b].float().argmax()), NUM_ROLLS)
+                    label = row["labels"].get(f"d{d:02d}_r{-j % NUM_ROLLS:02d}")
+                    picks.setdefault(row["object_id"], []).append(label["success"] if label else 0.0)
     model.train()
+    if stage == "front":
+        return dict(front_accuracy_15=hits / max(total, 1))
     metrics = dict(up_accuracy_15=hits / max(total, 1))
     if picks:
         metrics["pick_success"] = float(np.mean([np.mean(v) for v in picks.values()]))
     return metrics
 
 
-def export(state, path):
-    save_file({k: v.contiguous() for k, v in state.items() if not k.startswith("heads.aux.")}, path)
+def export(state, path, stage):
+    allowed = ("heads.front.",) if stage == "front" else ("heads.up.", "heads.informativeness.")
+    save_file({k: v.contiguous() for k, v in state.items()
+               if not k.startswith("heads.") or k.startswith(allowed)}, path)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--index", required=True)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--stage", choices=["up", "joint"], default="up")
+    parser.add_argument("--stage", choices=["up", "joint", "front"], default="up")
     parser.add_argument("--init", help="best.pt of the previous stage")
     parser.add_argument("--batch", type=int, default=8, help="inputs per GPU (12 images each)")
     parser.add_argument("--epochs", type=int, default=3)
@@ -235,9 +277,10 @@ def main():
     model = TrainableSelector(dropout=args.dropout).to(device)
     if args.init:
         model.load_state_dict(torch.load(args.init, map_location="cpu")["model"], strict=False)
-    labelled_only = args.stage == "joint"
-    train = SelectorDataset(args.index, "train", augment=True, seed=args.seed + rank)
-    val = SelectorDataset(args.index, "val", labelled_only=labelled_only)
+    labelled_only, front_only = args.stage == "joint", args.stage == "front"
+    train = SelectorDataset(args.index, "train", labelled_only=labelled_only, front_only=front_only,
+                            augment=True, seed=args.seed + rank)
+    val = SelectorDataset(args.index, "val", labelled_only=labelled_only, front_only=front_only)
     if len(val.rows) > args.val_limit:
         val.rows = [val.rows[int(i * len(val.rows) / args.val_limit)] for i in range(args.val_limit)]
     sampler = torch.utils.data.DistributedSampler(train, shuffle=True, seed=args.seed) if distributed else None
@@ -278,18 +321,22 @@ def main():
                 print(json.dumps(dict(step=step, epoch=epoch, seconds_per_step=round((time.time() - start) / step, 2),
                                       **{k: round(float(v), 4) for k, v in loss.items()})), flush=True)
         if rank == 0:
-            metrics = dict(evaluate(model, val_loader, device, val.rows), epoch=epoch, step=step)
+            metrics = dict(evaluate(model, val_loader, device, val.rows, args.stage), epoch=epoch, step=step)
             print("validation", json.dumps(metrics), flush=True)
             with open(out / "val.jsonl", "a") as f:
                 f.write(json.dumps(metrics) + "\n")
             state = model.trainable_state()
             torch.save(dict(model=state, args=vars(args), metrics=metrics), out / "last.pt")
-            score = metrics.get("pick_success", metrics["up_accuracy_15"]) if args.stage == "joint" \
-                else metrics["up_accuracy_15"]
+            if args.stage == "front":
+                score, ckpt_name = metrics["front_accuracy_15"], "view_selector_front.safetensors"
+            elif args.stage == "joint":
+                score, ckpt_name = metrics.get("pick_success", metrics["up_accuracy_15"]), "view_selector.safetensors"
+            else:
+                score, ckpt_name = metrics["up_accuracy_15"], "view_selector.safetensors"
             if score > best:
                 best = score
                 torch.save(dict(model=state, args=vars(args), metrics=metrics), out / "best.pt")
-                export(state, out / "view_selector.safetensors")
+                export(state, out / ckpt_name, args.stage)
         if distributed:
             dist.barrier()
     if distributed:

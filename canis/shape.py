@@ -31,21 +31,23 @@ class Shape:
 
 
 def load_shape(path, config, seed=0, rotation=None):
-    """`rotation` (3x3) optionally rotates a mesh about its centroid before normalization."""
+    """`rotation` (3x3) optionally rotates the input about its centroid before normalization."""
     suffix = Path(path).suffix.lower()
     if suffix == ".glb":
         return _load_mesh(path, config, seed, np.eye(3) if rotation is None else rotation)
     if suffix in (".ply", ".pcd"):
-        return _load_point_cloud(path)
+        return _load_point_cloud(path, rotation)
     raise ValueError(f"Unsupported format {suffix!r}: expected .glb, .ply or .pcd")
 
 
-def _load_point_cloud(path):
+def _load_point_cloud(path, rotation=None):
     cloud = o3d.io.read_point_cloud(str(path))
     points = np.asarray(cloud.points)
     if len(points) < 3:
         raise ValueError(f"No valid points in {path}")
     center = points.mean(0)
+    if rotation is not None:
+        points = (points - center) @ np.asarray(rotation, dtype=points.dtype).T + center
     scale = float(np.linalg.norm(points - center, axis=1).max())
     cloud.points = o3d.utility.Vector3dVector(((points - center) / scale).astype(np.float32))
     cloud.estimate_normals(o3d.geometry.KDTreeSearchParamKNN(min(30, len(points))))

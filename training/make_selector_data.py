@@ -2,7 +2,7 @@
 
 Each object is shown under `--rotations` random rotations, as a mesh and as a point cloud. An input is a folder
 <object>/<modality>/rot_<k> with the 12 renderings the selector sees (views/dXX.jpg; point clouds in gray) and
-meta.json with the cameras and the in-image up direction of every rendering.
+meta.json with the cameras and the up and front labels of every rendering.
 
 With --labels, the first pass of CANIS is also run from about 12 candidate views of each input, mostly upright
 ones, and its rotation error is stored. --ss_flow takes the SS flow released with TRELLIS-OA.
@@ -25,8 +25,8 @@ from canis.renderer import NUM_DIRECTIONS, Renderer, crop_foreground
 from canis.shape import load_shape
 from third_party.trellis.models import from_pretrained
 
-from .common import (canonical_from_raw, candidate_poses, image_up, is_upright, labelled_candidates, random_rotation,
-                     read_jsonl, rotation_error, stable_hash, symmetries, up_error)
+from .common import (canonical_from_raw, candidate_poses, image_front, image_up, is_upright, labelled_candidates,
+                     random_rotation, read_jsonl, rotation_error, stable_hash, symmetries, up_error)
 
 SEEDS = {"train": [1], "val": [1, 7, 19]}
 
@@ -63,7 +63,7 @@ def render(args):
         excluded.update(json.loads(Path(path).read_text()))
     pipe = None
     if args.labels:
-        pipe = CanisPipeline(config, args.checkpoint_dir)
+        pipe = CanisPipeline(config, args.checkpoint_dir, load_selector=False)
         if args.ss_flow:
             pipe.generator.ss_flow = from_pretrained(args.ss_flow).cuda().eval()
 
@@ -85,20 +85,29 @@ def render(args):
                         shape = replace(shape, mesh=None)
                     renderer = Renderer(shape, config["render"])
                     (out / "views").mkdir(parents=True, exist_ok=True)
-                    world_to_view, up = [], []
+                    world_to_view, up, front = [], [], []
+                    up_only = bool(row.get("up_only", False))
                     for d in range(NUM_DIRECTIONS):
                         crop_foreground(*renderer.render(d))[0].save(out / "views" / f"d{d:02d}.jpg", quality=95)
                         world_to_view.append(renderer.world_to_view(d))
                         angles, length = image_up(world_to_view[-1], R, syms)
                         up.append(dict(angles=angles, length=length))
+                        if up_only:
+                            front.append(dict(angles=[], weight=0.0))
+                        else:
+                            f_angles, f_weight = image_front(world_to_view[-1], R, syms)
+                            front.append(dict(angles=f_angles, weight=f_weight))
                     poses = candidate_poses(world_to_view, R, syms)
                     meta = dict(object_id=object_id, split=split, modality=modality, rotation=R.tolist(),
-                                world_to_view=np.array(world_to_view).tolist(), up=up, labels={},
+                                world_to_view=np.array(world_to_view).tolist(), up=up, front=front, labels={},
                                 upright=[name(p["direction"], p["roll"]) for p in poses if is_upright(p)])
                     if pipe:
                         candidates = labelled_candidates(f"{object_id}/{modality}/{k}", poses)
-                        meta["labels"] = outcome_labels(pipe, shape, renderer, R, syms, candidates, SEEDS[split],
-                                                        args.style)
+                        style = args.style
+                        if style == "mix":
+                            style = "color" if stable_hash(object_id, modality, k, "style") % 100 < 70 else "shaded"
+                        meta["labels"] = outcome_labels(pipe, shape, renderer, R, syms, candidates,
+                                                        SEEDS.get(split, [1]), style)
                 except Exception as error:
                     print(f"skipped {out}: {error!r}"[:300], flush=True)
                     continue
@@ -125,7 +134,8 @@ def main():
     p.add_argument("--modalities", nargs="+", default=["mesh", "pointcloud"])
     p.add_argument("--labels", action="store_true")
     p.add_argument("--ss_flow", help="SS flow for the labels, without .safetensors")
-    p.add_argument("--style", default="gray", choices=["gray", "shaded", "color"], help="point clouds, for the labels")
+    p.add_argument("--style", default="mix", choices=["mix", "color", "shaded", "gray"],
+                   help="point-cloud rendering style for outcome labels (mix: 70% color, 30% shaded)")
     p.add_argument("--exclude", nargs="*", default=[])
     p.add_argument("--config", default="configs/canis.yaml")
     p.add_argument("--checkpoint_dir", default="checkpoints")

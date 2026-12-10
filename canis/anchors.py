@@ -4,11 +4,9 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
-from PIL import Image, ImageDraw
 
 GRID, PATCH = 37, 14       # DINOv2 tokens per side and pixels per token
 NUM_PREFIX_TOKENS = 5      # class and register tokens
-BBOX_PADDING = 0.94
 
 
 @dataclass
@@ -21,7 +19,7 @@ class ImageRegion:
 def find_anchors(proxy, mask, point_ids, config, seed):
     """Return the indices of the paired anchors: points of the input and voxels of the proxy."""
     image_regions = find_image_regions(mask, config)
-    proxy_regions = find_proxy_regions(proxy, mask, config)
+    proxy_regions = find_proxy_regions(proxy, config)
     if not image_regions or not proxy_regions:
         return np.empty(0, int), np.empty(0, int)
 
@@ -87,11 +85,11 @@ def select_regions(regions, count, seed):
     return selected
 
 
-def find_proxy_regions(proxy, mask, config):
-    """Group the voxels that project into the mask into cells; returns the voxel indices of each cell."""
+def find_proxy_regions(proxy, config):
+    """Group the voxels into cells; returns the voxel indices of each cell."""
     cells = defaultdict(list)
-    for i in project_to_mask(proxy, mask > 0, config):
-        cells[tuple(proxy.voxels[i] // config["proxy_region_size"])].append(i)
+    for i, voxel in enumerate(proxy.voxels):
+        cells[tuple(voxel // config["proxy_region_size"])].append(i)
     regions = [np.array(voxels) for _, voxels in sorted(cells.items()) if len(voxels) >= config["min_region_voxels"]]
 
     count = config["max_proxy_regions"]
@@ -104,66 +102,3 @@ def find_proxy_regions(proxy, mask, config):
             distances = np.minimum(distances, ((centers - centers[selected[-1]]) ** 2).sum(1))
         regions = [regions[i] for i in selected]
     return regions
-
-
-def project_to_mask(proxy, mask, config):
-    """Indices of the voxels that fall into `mask` in the proxy view whose silhouette fits it best."""
-    vertices = _normalize(proxy.vertices)
-    faces = proxy.faces
-    if len(faces) > config["max_faces"]:
-        faces = faces[np.linspace(0, len(faces) - 1, config["max_faces"], dtype=int)]
-
-    best_iou, best_view = -1.0, None
-    for elevation in config["elevations"]:
-        for azimuth in np.arange(0.0, 360.0, config["azimuth_step"]):
-            rotation = _view_rotation(azimuth, elevation)
-            xy = _orthographic(vertices, rotation)
-            scale, offset = _fit_to_mask(xy, mask)
-            silhouette = _draw_silhouette(_to_pixels(xy, scale, offset, mask), faces, mask)
-            iou = (silhouette & mask).sum() / max((silhouette | mask).sum(), 1)
-            if iou > best_iou:
-                best_iou, best_view = iou, (rotation, scale, offset)
-
-    rotation, scale, offset = best_view
-    resolution = float(proxy.voxels.max() + 1)
-    points = _normalize((proxy.voxels.astype(np.float64) + 0.5) / resolution - 0.5)
-    pixels = np.round(_to_pixels(_orthographic(points, rotation), scale, offset, mask)).astype(int)
-    inside = np.flatnonzero(mask[pixels[:, 1], pixels[:, 0]])
-    return inside if len(inside) else np.arange(len(points))
-
-
-def _normalize(points):
-    points = points - (points.min(0) + points.max(0)) * 0.5
-    return points / np.linalg.norm(points, axis=1).max()
-
-
-def _view_rotation(azimuth, elevation):
-    ca, sa = np.cos(np.radians(azimuth)), np.sin(np.radians(azimuth))
-    ce, se = np.cos(np.radians(elevation)), np.sin(np.radians(elevation))
-    return np.array([[ca, 0, sa], [0, 1, 0], [-sa, 0, ca]]) @ np.array([[1, 0, 0], [0, ce, -se], [0, se, ce]])
-
-
-def _orthographic(points, rotation):
-    return (points @ rotation.T)[:, :2] * [1, -1]
-
-
-def _fit_to_mask(xy, mask):
-    """Scale and offset that fit `xy` into the bounding box of the mask."""
-    rows, cols = np.where(mask)
-    low = np.array([cols.min(), rows.min()], dtype=float)
-    high = np.array([cols.max(), rows.max()], dtype=float)
-    extent = np.maximum(xy.max(0) - xy.min(0), 1e-6)
-    scale = ((high - low + 1) * BBOX_PADDING / extent).min()
-    return scale, (low + high) * 0.5 - (xy.min(0) + xy.max(0)) * 0.5 * scale
-
-
-def _to_pixels(xy, scale, offset, mask):
-    return np.clip(xy * scale + offset, 0, [mask.shape[1] - 1, mask.shape[0] - 1])
-
-
-def _draw_silhouette(pixels, faces, mask):
-    image = Image.new("L", mask.shape[::-1], 0)
-    draw = ImageDraw.Draw(image)
-    for triangle in pixels[faces]:
-        draw.polygon([tuple(vertex) for vertex in triangle], fill=255)
-    return np.asarray(image) > 0

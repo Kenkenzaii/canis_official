@@ -2,7 +2,7 @@
 
 A manifest is a JSON-lines file with one object per line. Each line has an object_id, the path of a GLB file and a
 split ("train" or "val"), and optionally a source, the rotation `canonical_from_raw` from the GLB to the canonical
-frame (+Y up, +X front) and the `symmetry` rotations of the canonical shape.
+frame (+Y up, +X front), the `symmetry` rotations of the canonical shape, and `up_only` (true if no front is defined).
 """
 import hashlib
 import json
@@ -14,6 +14,7 @@ from scipy.spatial.transform import Rotation
 from canis.renderer import NUM_DIRECTIONS, NUM_ROLLS, ROLL_STEP
 
 UP = np.array([0.0, 1.0, 0.0])
+FRONT = np.array([1.0, 0.0, 0.0])
 
 
 def read_jsonl(path):
@@ -51,6 +52,23 @@ def image_up(world_to_view, rotation, syms):
             angles.add(round(float(np.degrees(np.arctan2(u[0], u[1]))), 3))
     u = world_to_view @ rotation @ UP
     return sorted(angles), float(np.hypot(u[0], u[1]))
+
+
+def image_front(world_to_view, rotation, syms):
+    """Front azimuth angles (degrees, about the up axis from the camera axis) and view weight."""
+    angles, weights = [], []
+    for g in syms:
+        u = world_to_view @ rotation @ g @ UP
+        f = world_to_view @ rotation @ g @ FRONT
+        u = u / np.linalg.norm(u)
+        cosine = float(u[2])
+        if abs(cosine) > 0.95:
+            continue
+        axis = np.array([0.0, 0.0, 1.0]) - cosine * u
+        axis /= np.linalg.norm(axis)
+        angles.append(round(float(np.degrees(np.arctan2(f @ np.cross(u, axis), f @ axis))), 3))
+        weights.append(float(np.sqrt(max(0.0, 1.0 - cosine * cosine))))
+    return sorted(set(angles)), (round(float(np.mean(weights)), 4) if weights else 0.0)
 
 
 def candidate_poses(world_to_view, rotation, syms):

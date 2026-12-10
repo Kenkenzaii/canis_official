@@ -67,6 +67,7 @@ def train(args):
 
 
 def export(args):
+    import canis  # noqa: F401  (sets ATTN_BACKEND=xformers before importing trellis)
     from third_party.trellis import models
     config = json.loads(CONFIG.read_text())["models"]["denoiser"]
     model = getattr(models, config["name"])(**config["args"])   # fp16 blocks, as CANIS loads them
