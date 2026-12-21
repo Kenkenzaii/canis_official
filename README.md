@@ -2,6 +2,12 @@
 
 [Project page](https://kenkenzaii.github.io/canis_page) | [Checkpoints](https://huggingface.co/Kendong/CANIS)
 
+## News
+
+- [2026.12] 🔥 We have publicly released the official CANIS implementation, including training and inference code, evaluation scripts, and pretrained model weights.
+
+  [Code](https://github.com/Kenkenzaii/canis_official) | [Model Weights](https://huggingface.co/Kendong/CANIS)
+
 ![Toys4K objects in random poses, canonicalized by CANIS](assets/teaser.gif)
 
 CANIS rotates a mesh or a point cloud in any pose to its canonical orientation (+Y up, +X front).
