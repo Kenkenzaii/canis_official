@@ -1,6 +1,10 @@
 # CANIS: Generation-Assisted 3D Canonicalization via an Image-Semantic Bridge
 
-[Project page](https://kenkenzaii.github.io/canis_page) | [Checkpoints](https://huggingface.co/Kendong/CANIS)
+[Paper](https://arxiv.org/abs/2608.07256) | [Project page](https://kenkenzaii.github.io/canis_page/) | [Pretrained weights](https://huggingface.co/Kendong/CANIS)
+
+CANIS automatically aligns 3D meshes and point clouds to a common orientation, with **+Y up** and **+X front**.
+Use it to orient arbitrarily rotated 3D assets without a category label or a reference model.
+It saves the aligned geometry and the rotation, center, and scale used to transform the input.
 
 ## News
 
@@ -9,8 +13,6 @@
   [Code](https://github.com/Kenkenzaii/canis_official) | [Model Weights](https://huggingface.co/Kendong/CANIS)
 
 ![Toys4K objects in random poses, canonicalized by CANIS](assets/teaser.gif)
-
-CANIS rotates a mesh or a point cloud in any pose to its canonical orientation (+Y up, +X front).
 
 ## Installation
 
