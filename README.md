@@ -41,6 +41,34 @@ and the selected view.
 
 Settings are in `configs/canis.yaml`.
 
+## Batch processing
+
+To align a folder of 3D assets, run the following command from the repository root.
+CANIS searches subdirectories for GLB meshes and PLY or PCD point clouds and loads the model once per worker.
+
+```bash
+python batch_canonicalize.py --input_dir ./assets_in --output_dir ./aligned --num_views 3
+```
+
+For example, `assets_in/chairs/01.glb` produces `aligned/chairs/01.glb/canonical.glb`,
+`pose.json`, `selected_view.png`, and a completion record. Keeping the extension in the directory
+name lets `01.ply` and `01.glb` coexist. Input files are left unchanged.
+
+- Use `--dry_run` to list inputs without loading weights. The inference options above also work in batch mode.
+- Rerun the same command to resume. CANIS skips completed outputs when input and checkpoint file metadata,
+  configuration and inference options match. Use `--overwrite` to recompute all results.
+- If an input fails, CANIS continues with the next file and exits with status 1 after the batch.
+  Check `failures-0.jsonl` in the output directory for errors from the latest run.
+
+For multiple GPUs, start one worker per GPU with a distinct zero-based shard index.
+Keep the input list fixed during the run. Each worker writes its own failure log.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python batch_canonicalize.py --input_dir assets_in --output_dir aligned --num_shards 2 --shard 0 &
+CUDA_VISIBLE_DEVICES=1 python batch_canonicalize.py --input_dir assets_in --output_dir aligned --num_shards 2 --shard 1 &
+wait
+```
+
 ## Evaluation on Toys4K
 
 Convert [Toys4K](https://github.com/rehg-lab/lowshot-shapebias/tree/main/toys4k) to GLB files named
